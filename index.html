@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cosmic Math Particle Vortex</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; color: #fff; }
+        canvas { display: block; }
+        #video { display: none; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; display: flex; flex-direction: column; justify-content: space-between; padding: 30px; box-sizing: border-box; }
+        .hud-top { text-align: left; text-shadow: 0 0 10px rgba(0, 255, 255, 0.5); }
+        .hud-bottom { text-align: center; text-shadow: 0 0 10px rgba(255, 0, 255, 0.5); }
+        h1 { margin: 0; font-size: 24px; letter-spacing: 2px; font-weight: 300; }
+        p { margin: 5px 0 0 0; font-size: 14px; color: #aaa; }
+        #shape-name { font-size: 36px; font-weight: bold; color: #0ff; letter-spacing: 4px; margin-bottom: 10px; transition: color 0.5s; }
+        #status { display: inline-block; padding: 8px 16px; border-radius: 20px; background: rgba(255,255,255,0.1); backdrop-filter: blur(5px); border: 1px solid rgba(255,255,255,0.2); }
+        #switch-btn { pointer-events: auto; margin-top: 15px; padding: 12px 28px; font-size: 16px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border: none; border-radius: 25px; color: #fff; cursor: pointer; transition: all 0.3s; box-shadow: 0 4px 15px rgba(102, 126, 234, 0.4); }
+        #switch-btn:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(102, 126, 234, 0.6); }
+        #switch-btn:active { transform: translateY(0); }
+        #render-text-btn:hover { transform: translateY(-2px); box-shadow: 0 6px 20px rgba(0,180,140,0.6); }
+        #render-text-btn:active { transform: translateY(0); }
+        #text-input::placeholder { color: rgba(255,255,255,0.5); }
+        #text-input:focus { background: rgba(255,255,255,0.25); box-shadow: 0 0 15px rgba(0,212,170,0.4); }
+        #nav-dots { position: absolute; right: 20px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 12px; pointer-events: auto; }
+        .nav-dot { width: 14px; height: 14px; border-radius: 50%; background: rgba(255,255,255,0.25); border: 2px solid rgba(255,255,255,0.4); cursor: pointer; transition: all 0.3s; }
+        .nav-dot:hover { background: rgba(255,255,255,0.5); transform: scale(1.2); }
+        .nav-dot.active { background: #0ff; border-color: #0ff; box-shadow: 0 0 10px #0ff; }
+    </style>
+
+    <!-- 引入 MediaPipe 手势识别 -->
+    <script src="https://unpkg.com/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://unpkg.com/@mediapipe/hands/hands.js"></script>
+
+    <!-- 配置 Three.js Import Map -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.150.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.150.0/examples/jsm/"
+        }
+    }
+    </script>
+</head>
+<body>
+    <video id="video" autoplay playsinline></video>
+    <div id="ui-layer">
+        <div class="hud-top">
+            <h1>Cosmic Math Vortex</h1>
+            <p>手势控制：张开(散开) | 握拳(脉冲) | 指向(光束) | 移动(旋转)</p>
+        </div>
+        <div class="hud-bottom">
+            <div id="shape-name">Loading...</div>
+            <div id="status">⏳ 初始化 AI 模型与摄像头...</div>
+            <button id="switch-btn">▶ 切换曲线</button>
+            <div style="pointer-events: auto; margin-top: 15px; display: flex; gap: 10px; align-items: center;">
+                <input type="text" id="text-input" placeholder="输入中文或英文..." maxlength="6"
+                    style="padding: 10px 16px; font-size: 16px; border: none; border-radius: 20px; background: rgba(255,255,255,0.15); backdrop-filter: blur(5px); color: #fff; outline: none; width: 160px; transition: all 0.3s;">
+                <button id="render-text-btn" style="padding: 10px 20px; font-size: 14px; background: linear-gradient(135deg, #00d4aa 0%, #00b894 100%); border: none; border-radius: 20px; color: #fff; cursor: pointer; transition: all 0.3s; box-shadow: 0 4px 15px rgba(0,180,140,0.4);">粒子化</button>
+            </div>
+        </div>
+    </div>
+    <div id="nav-dots"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+
+        // ==========================================
+        // 核心参数配置
+        // ==========================================
+        const NUM_PARTICLES = 8000;
+        const SHAPE_HOLD_FRAMES = 300;
+        const MORPH_SPEED = 0.008;
+
+        const shapeNames = [
+            "❤️ Heart (心形曲线)",
+            "🦋 Butterfly (蝴蝶曲线)",
+            "🌀 Archimedean (阿基米德螺旋)",
+            "⛓️ Catenary (悬链线曲面)",
+            "♾️ Bernoulli (伯努利双扭线)",
+            "🌸 Rose (玫瑰曲线)",
+            "❄️ Koch (科赫分形)"
+        ];
+
+        // ==========================================
+        // 文本转粒子系统
+        // ==========================================
+        function textToParticles(text, canvasWidth = 600, canvasHeight = 300) {
+            const canvas = document.createElement('canvas');
+            canvas.width = canvasWidth;
+            canvas.height = canvasHeight;
+            const ctx = canvas.getContext('2d');
+
+            // 清除画布
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+            // 绘制文字 - 使用较大字体和抗锯齿
+            ctx.fillStyle = '#fff';
+            ctx.font = `bold ${Math.floor(canvasHeight * 0.75)}px "Microsoft YaHei", "PingFang SC", "SimHei", "Arial Unicode MS", sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(text, canvasWidth / 2, canvasHeight / 2);
+
+            const imageData = ctx.getImageData(0, 0, canvasWidth, canvasHeight);
+            const positions = [];
+            const scale = 0.5;
+            const centerX = canvasWidth / 2;
+            const centerY = canvasHeight / 2;
+
+            // 更高的采样密度，确保文字清晰
+            for (let y = 0; y < canvasHeight; y += 1) {
+                for (let x = 0; x < canvasWidth; x += 1) {
+                    const idx = (y * canvasWidth + x) * 4;
+                    if (imageData.data[idx + 3] > 64) { // 更敏感的阈值
+                        positions.push({
+                            x: (x - centerX) * scale,
+                            y: -(y - centerY) * scale,
+                            z: (Math.random() - 0.5) * 0.5 // 极小的Z偏移，保持文字平整
+                        });
+                    }
+                }
+            }
+
+            // 如果粒子太少，补充更多点
+            if (positions.length < NUM_PARTICLES * 0.05) {
+                for (let y = 0; y < canvasHeight; y += 1) {
+                    for (let x = 0; x < canvasWidth; x += 1) {
+                        const idx = (y * canvasWidth + x) * 4;
+                        if (imageData.data[idx + 3] > 32) {
+                            positions.push({
+                                x: (x - centerX) * scale,
+                                y: -(y - centerY) * scale,
+                                z: (Math.random() - 0.5) * 0.3
+                            });
+                        }
+                    }
+                }
+            }
+
+            return positions;
+        }
+
+        let customTextData = null;
+        let customTextLabel = "";
+        let isShowingText = false;
+
+        // ==========================================
+        // 生成数学图形数据 (预计算)
+        // ==========================================
+        const shapeDatas = [];
+
+        function generateShapes() {
+            // 1. 心形线 (Cardioid 3D)
+            let heart = new Float32Array(NUM_PARTICLES * 3);
+            for(let i=0; i<NUM_PARTICLES; i++) {
+                let t = (i / NUM_PARTICLES) * Math.PI * 2;
+                heart[i*3] = 1.2 * (16 * Math.pow(Math.sin(t), 3));
+                heart[i*3+1] = 1.2 * (13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t));
+                heart[i*3+2] = (Math.random() - 0.5) * 15; // 厚度
+            }
+            shapeDatas.push(heart);
+
+            // 2. 蝴蝶曲线 (Butterfly Curve)
+            let butterfly = new Float32Array(NUM_PARTICLES * 3);
+            for(let i=0; i<NUM_PARTICLES; i++) {
+                let t = (i / NUM_PARTICLES) * Math.PI * 24;
+                let r = Math.exp(Math.cos(t)) - 2 * Math.cos(4*t) + Math.pow(Math.sin(t/12), 5);
+                butterfly[i*3] = Math.sin(t) * r * 4.5;
+                butterfly[i*3+1] = Math.cos(t) * r * 4.5;
+                butterfly[i*3+2] = Math.sin(t * 2) * 8;
+            }
+            shapeDatas.push(butterfly);
+
+            // 3. 阿基米德螺旋线 (Archimedean Spiral 虫洞)
+            let spiral = new Float32Array(NUM_PARTICLES * 3);
+            for(let i=0; i<NUM_PARTICLES; i++) {
+                let t = (i / NUM_PARTICLES) * Math.PI * 60;
+                let a = 0.12;
+                let r = a * t;
+                spiral[i*3] = r * Math.cos(t);
+                spiral[i*3+1] = (Math.random() - 0.5) * (t * 0.15); // 向外扩散
+                spiral[i*3+2] = r * Math.sin(t) * 1.5;
+            }
+            shapeDatas.push(spiral);
+
+            // 4. 悬链线 (Catenary 旋转成曲面)
+            let catenary = new Float32Array(NUM_PARTICLES * 3);
+            for(let i=0; i<NUM_PARTICLES; i++) {
+                let u = (i / NUM_PARTICLES) * Math.PI * 2 * 50; // 环绕角度
+                let v = (Math.random() * 16) - 8; // 轴向
+                let a = 4;
+                let r = a * Math.cosh(v/a);
+                catenary[i*3] = r * Math.cos(u);
+                catenary[i*3+1] = v * 2.5;
+                catenary[i*3+2] = r * Math.sin(u);
+            }
+            shapeDatas.push(catenary);
+
+            // 5. 伯努利双扭线 (Bernoulli Lemniscate)
+            let bernoulli = new Float32Array(NUM_PARTICLES * 3);
+            for(let i=0; i<NUM_PARTICLES; i++) {
+                let t = (i / NUM_PARTICLES) * Math.PI * 2;
+                let scale = 22;
+                let den = 1 + Math.pow(Math.sin(t), 2);
+                let x = (scale * Math.cos(t)) / den;
+                let y = (scale * Math.sin(t) * Math.cos(t)) / den;
+
+                // 给线条增加粒子体积
+                let angle = Math.random() * Math.PI * 2;
+                let radius = Math.random() * 2.5;
+                bernoulli[i*3] = x + radius * Math.cos(angle);
+                bernoulli[i*3+1] = y + radius * Math.sin(angle);
+                bernoulli[i*3+2] = Math.sin(t * 4) * 6;
+            }
+            shapeDatas.push(bernoulli);
+
+            // 6. 玫瑰曲线 (Rose Curve)
+            let rose = new Float32Array(NUM_PARTICLES * 3);
+            for(let i=0; i<NUM_PARTICLES; i++) {
+                let t = (i / NUM_PARTICLES) * Math.PI * 2 * 12;
+                let k = 4; // 8瓣
+                let r = 22 * Math.cos(k * t);
+                rose[i*3] = r * Math.cos(t);
+                rose[i*3+1] = r * Math.sin(t);
+                rose[i*3+2] = (Math.random() - 0.5) * 10;
+            }
+            shapeDatas.push(rose);
+
+            // 7. 科赫分形近似 (Koch Curve)
+            // 先生成基础2D点
+            let p1 = new THREE.Vector2(-22, 0);
+            let p2 = new THREE.Vector2(22, 0);
+            let kPts = [p1, p2];
+            for(let iter=0; iter<6; iter++) {
+                let newPts = [];
+                for(let j=0; j<kPts.length-1; j++) {
+                    let a = kPts[j], b = kPts[j+1];
+                    let dx = b.x - a.x, dy = b.y - a.y;
+                    let pA = new THREE.Vector2(a.x + dx/3, a.y + dy/3);
+                    let pC = new THREE.Vector2(a.x + 2*dx/3, a.y + 2*dy/3);
+                    let angle = -Math.PI / 3;
+                    let pB = new THREE.Vector2(
+                        pA.x + dx/3 * Math.cos(angle) - dy/3 * Math.sin(angle),
+                        pA.y + dx/3 * Math.sin(angle) + dy/3 * Math.cos(angle)
+                    );
+                    newPts.push(a, pA, pB, pC);
+                }
+                newPts.push(kPts[kPts.length-1]);
+                kPts = newPts;
+            }
+
+            // 映射到30000个粒子，组成多个平行的分形层
+            let koch = new Float32Array(NUM_PARTICLES * 3);
+            for(let i=0; i<NUM_PARTICLES; i++) {
+                let progress = (i / NUM_PARTICLES) * (kPts.length - 1);
+                let idx = Math.floor(progress);
+                let frac = progress - idx;
+                let a = kPts[idx];
+                let b = kPts[idx+1] || a;
+
+                koch[i*3] = a.x + (b.x - a.x) * frac;
+                koch[i*3+1] = a.y + (b.y - a.y) * frac + (Math.random() * 10 - 5);
+                koch[i*3+2] = (Math.random() - 0.5) * 15; // Z轴深度
+            }
+            shapeDatas.push(koch);
+        }
+
+        generateShapes();
+
+        // ==========================================
+        // Three.js 场景构建
+        // ==========================================
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.FogExp2(0x000000, 0.015);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 70;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        // 辉光后期处理 (UnrealBloom)
+        const renderScene = new RenderPass(scene, camera);
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.3, 0.5, 0.2);
+        const composer = new EffectComposer(renderer);
+        composer.addPass(renderScene);
+        composer.addPass(bloomPass);
+
+        // ==========================================
+        // 自定义着色器粒子系统
+        // ==========================================
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(shapeDatas[0], 3));
+        geometry.setAttribute('nextPosition', new THREE.BufferAttribute(shapeDatas[1], 3));
+
+        // 尺寸与颜色
+        const sizes = new Float32Array(NUM_PARTICLES);
+        const colors = new Float32Array(NUM_PARTICLES * 3);
+        const color = new THREE.Color();
+        for(let i=0; i<NUM_PARTICLES; i++) {
+            sizes[i] = Math.random() * 2.0 + 1.0;
+            // 迷幻宇宙色彩，根据索引决定色相
+            color.setHSL((i / NUM_PARTICLES) * 0.8 + 0.4, 0.9, 0.45);
+            colors[i*3] = color.r;
+            colors[i*3+1] = color.g;
+            colors[i*3+2] = color.b;
+        }
+        geometry.setAttribute('pSize', new THREE.BufferAttribute(sizes, 1));
+        geometry.setAttribute('pColor', new THREE.BufferAttribute(colors, 3));
+
+        const material = new THREE.ShaderMaterial({
+            uniforms: {
+                time: { value: 0.0 },
+                morphRatio: { value: 0.0 },
+                handScale: { value: 1.0 },
+                handSpread: { value: 0.0 },
+                handRotation: { value: new THREE.Matrix4() },
+                handPulse: { value: 0.0 },
+                handExplosion: { value: 0.0 },
+                hueShift: { value: 0.0 },
+                beamIntensity: { value: 0.0 },
+                beamX: { value: 0.0 },
+                beamY: { value: 0.0 },
+                textMode: { value: 0.0 }
+            },
+            vertexShader: `
+                uniform float time;
+                uniform float morphRatio;
+                uniform float handScale;
+                uniform float handSpread;
+                uniform mat4 handRotation;
+                uniform float handPulse;
+                uniform float handExplosion;
+                uniform float hueShift;
+                uniform float beamIntensity;
+                uniform float beamX;
+                uniform float beamY;
+                uniform float textMode;
+
+                attribute vec3 nextPosition;
+                attribute float pSize;
+                attribute vec3 pColor;
+
+                varying vec3 vColor;
+
+                void main() {
+                    // 1. 形状补间插值
+                    vec3 morphed = mix(position, nextPosition, morphRatio);
+
+                    // 文字模式下减少扭曲，图形模式下正常涡流
+                    float dist = length(morphed);
+                    float vortexStrength = 1.0 - textMode * 0.9; // 文字模式时涡流减弱90%
+                    float floatAngle = time * 0.3 * vortexStrength + dist * 0.05 * vortexStrength;
+                    float s = sin(floatAngle);
+                    float c = cos(floatAngle);
+                    morphed.xz = vec2(morphed.x * c - morphed.z * s, morphed.x * s + morphed.z * c);
+
+                    // 2. 粒子散开（张开手时从中心向外扩散，最大10倍）
+                    morphed *= (1.0 + handSpread * 10.0);
+
+                    // 3. 爆炸效果（握拳时粒子向外爆发）
+                    vec3 explosionDir = normalize(morphed + vec3(0.001));
+                    morphed += explosionDir * handExplosion * 30.0 * sin(time * 20.0 + dist);
+
+                    // 4. 脉冲效果（粒子心跳般膨胀收缩）
+                    float pulse = 1.0 + sin(time * 15.0) * handPulse * 0.5;
+                    morphed *= pulse;
+
+                    // 5. 光束效果（指向时粒子快速飞向指尖并形成光柱）
+                    if (beamIntensity > 0.1) {
+                        vec3 beamTarget = vec3(beamX * 80.0, -beamY * 80.0, 40.0);
+                        vec3 toBeam = beamTarget - morphed;
+                        float beamDist = length(toBeam);
+                        // 强烈吸引粒子向指尖汇聚
+                        morphed += normalize(toBeam) * beamIntensity * 60.0 * exp(-beamDist * 0.01);
+                        // 添加光柱拉伸效果
+                        float beamAlign = dot(normalize(morphed), normalize(toBeam));
+                        morphed *= 1.0 + beamAlign * beamIntensity * 0.5 * exp(-beamDist * 0.02);
+                    }
+
+                    // 6. 手势缩放
+                    morphed *= handScale;
+
+                    // 7. 手势旋转
+                    vec4 rotated = handRotation * vec4(morphed, 1.0);
+
+                    // 文字模式下减少扰动
+                    float noiseStrength = 1.0 - textMode * 0.8; // 文字模式时扰动减弱80%
+                    rotated.x += sin(time * 2.0 + rotated.y * 0.2) * 0.15 * noiseStrength;
+                    rotated.y += cos(time * 1.5 + rotated.x * 0.2) * 0.15 * noiseStrength;
+                    rotated.z += sin(time * 1.8 + rotated.z * 0.2) * 0.15 * noiseStrength;
+
+                    // 8. 色相偏移
+                    vec3 shiftedColor = pColor;
+                    float hue = hueShift + time * 0.1;
+                    shiftedColor.r = pColor.r * (0.5 + 0.5 * sin(hue * 6.28));
+                    shiftedColor.g = pColor.g * (0.5 + 0.5 * sin(hue * 6.28 + 2.09));
+                    shiftedColor.b = pColor.b * (0.5 + 0.5 * sin(hue * 6.28 + 4.19));
+                    vColor = shiftedColor;
+
+                    vec4 mvPosition = modelViewMatrix * rotated;
+
+                    // 透视深度点大小
+                    gl_PointSize = pSize * (250.0 / -mvPosition.z) * (1.0 + handPulse * 0.3);
+                    gl_Position = projectionMatrix * mvPosition;
+                }
+            `,
+            fragmentShader: `
+                varying vec3 vColor;
+                void main() {
+                    // 圆形发光粒子
+                    float dist = length(gl_PointCoord - vec2(0.5));
+                    if (dist > 0.5) discard;
+
+                    // 边缘柔和
+                    float alpha = (0.5 - dist) * 2.0;
+                    gl_FragColor = vec4(vColor, alpha);
+                }
+            `,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // ==========================================
+        // 状态机与动画变量
+        // ==========================================
+        let currentIdx = 0;
+        let nextIdx = 1;
+        let morphRatio = 0.0;
+        let isMorphing = false;
+        let framesHeld = 0;
+
+        let targetScale = 1.0;
+        let currentScale = 1.0;
+        let targetSpread = 0.0;
+        let currentSpread = 0.0;
+
+        let targetRotX = 0;
+        let targetRotY = 0;
+        let currentRotX = 0;
+        let currentRotY = 0;
+
+        // 新增手势效果参数
+        let targetPulse = 0.0;
+        let currentPulse = 0.0;
+        let targetExplosion = 0.0;
+        let currentExplosion = 0.0;
+        let targetHueShift = 0.0;
+        let currentHueShift = 0.0;
+        let targetBeam = 0.0;
+        let currentBeam = 0.0;
+        let targetBeamX = 0.0;
+        let targetBeamY = 0.0;
+
+        // 手势状态追踪
+        let prevPalmX = 0.5;
+        let swipeThreshold = 0.12;
+
+        const shapeText = document.getElementById('shape-name');
+        const statusText = document.getElementById('status');
+        const switchBtn = document.getElementById('switch-btn');
+        shapeText.innerText = shapeNames[currentIdx];
+
+        // 手动切换曲线
+        function switchToNextShape() {
+            if (!isMorphing) {
+                nextIdx = (currentIdx + 1) % shapeDatas.length;
+                isMorphing = true;
+                framesHeld = SHAPE_HOLD_FRAMES + 1;
+                isShowingText = false;
+                material.uniforms.textMode.value = 0.0;
+            }
+        }
+        switchBtn.addEventListener('click', switchToNextShape);
+
+        // 文本粒子化按钮
+        const textInput = document.getElementById('text-input');
+        const renderTextBtn = document.getElementById('render-text-btn');
+
+        renderTextBtn.addEventListener('click', () => {
+            const text = textInput.value.trim();
+            if (text) {
+                customTextLabel = text;
+                customTextData = textToParticles(text);
+                shapeText.innerText = `✏️ ${text}`;
+                shapeText.style.color = "#00d4aa";
+
+                // 创建自定义粒子数据
+                const customParticles = new Float32Array(NUM_PARTICLES * 3);
+                for (let i = 0; i < NUM_PARTICLES; i++) {
+                    const src = customTextData[i % customTextData.length];
+                    customParticles[i*3] = src.x + (Math.random() - 0.5) * 0.2;
+                    customParticles[i*3+1] = src.y + (Math.random() - 0.5) * 0.2;
+                    customParticles[i*3+2] = src.z + (Math.random() - 0.5) * 0.5;
+                }
+
+                // 替换当前位置和下一位置为自定义文字
+                geometry.setAttribute('position', new THREE.BufferAttribute(customParticles, 3));
+                geometry.setAttribute('nextPosition', new THREE.BufferAttribute(customParticles.slice(), 3));
+
+                // 切换到文字模式
+                isShowingText = true;
+                material.uniforms.textMode.value = 1.0;
+
+                // 重置旋转到初始位置
+                currentRotX = 0;
+                currentRotY = 0;
+                targetRotX = 0;
+                targetRotY = 0;
+
+                framesHeld = SHAPE_HOLD_FRAMES + 1;
+                isMorphing = false;
+                morphRatio = 0.0;
+            }
+        });
+
+        textInput.addEventListener('keypress', (e) => {
+            if (e.key === 'Enter') {
+                renderTextBtn.click();
+            }
+        });
+
+        // 右侧导航点
+        const navDots = document.getElementById('nav-dots');
+        const dotElements = [];
+        shapeNames.forEach((_, idx) => {
+            const dot = document.createElement('div');
+            dot.className = 'nav-dot' + (idx === 0 ? ' active' : '');
+            dot.title = shapeNames[idx];
+            dot.addEventListener('click', () => {
+                if (idx !== currentIdx && !isMorphing) {
+                    nextIdx = idx;
+                    isMorphing = true;
+                    framesHeld = SHAPE_HOLD_FRAMES + 1;
+                    isShowingText = false;
+                    material.uniforms.textMode.value = 0.0;
+                }
+            });
+            navDots.appendChild(dot);
+            dotElements.push(dot);
+        });
+
+        // 更新导航点高亮
+        function updateNavDots() {
+            dotElements.forEach((dot, idx) => {
+                dot.classList.toggle('active', idx === currentIdx);
+            });
+        }
+
+        // ==========================================
+        // MediaPipe 手势追踪
+        // ==========================================
+        const videoElement = document.getElementById('video');
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.6,
+            minTrackingConfidence: 0.6
+        });
+
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+
+                // 获取所有指尖和指根坐标
+                const fingerTips = [landmarks[4], landmarks[8], landmarks[12], landmarks[16], landmarks[20]]; // thumb, index, middle, ring, pinky
+                const fingerPips = [landmarks[3], landmarks[6], landmarks[10], landmarks[14], landmarks[18]]; // first knuckle
+
+                // 计算手指伸展程度
+                const indexExtended = landmarks[8].y < landmarks[6].y - 0.05;
+                const middleExtended = landmarks[12].y < landmarks[10].y - 0.05;
+                const ringExtended = landmarks[16].y < landmarks[14].y - 0.05;
+                const pinkyExtended = landmarks[20].y < landmarks[18].y - 0.05;
+                const thumbExtended = Math.abs(landmarks[4].x - landmarks[3].x) > 0.05;
+
+                // 张开手掌检测 (所有手指伸展)
+                const allFingersExtended = indexExtended && middleExtended && ringExtended && pinkyExtended && thumbExtended;
+                // 握拳检测 (所有手指收起)
+                const isFist = !indexExtended && !middleExtended && !ringExtended && !pinkyExtended;
+                // 指向检测 (只有食指伸展)
+                const isPointing = indexExtended && !middleExtended && !ringExtended && !pinkyExtended;
+
+                // 1. 手掌张开程度控制缩放
+                const indexTip = landmarks[8];
+                const pinkyTip = landmarks[20];
+                const spreadDist = Math.hypot(indexTip.x - pinkyTip.x, indexTip.y - pinkyTip.y);
+
+                if (allFingersExtended) {
+                    targetScale = Math.max(0.4, 2.5 - spreadDist * 8);
+                    targetSpread = Math.min(1.0, spreadDist * 3);
+                    targetPulse = 0.0;
+                    targetExplosion = 0.0;
+                    statusText.innerText = "🖐️ 张开手掌 - 粒子散开";
+                    statusText.style.color = "#0ff";
+                } else if (isFist) {
+                    // 握拳 - 脉冲/心跳效果
+                    targetScale = 1.0;
+                    targetSpread = 0.0;
+                    targetPulse = 1.0;
+                    targetExplosion = Math.min(1.0, targetExplosion + 0.1);
+                    statusText.innerText = "✊ 握拳 - 脉冲心跳效果";
+                    statusText.style.color = "#f0f";
+                } else if (isPointing) {
+                    // 食指指向 - 光束聚焦效果
+                    targetScale = 1.0;
+                    targetSpread = 0.0;
+                    targetPulse = 0.0;
+                    targetExplosion = 0.0;
+                    targetBeam = 1.0;
+                    targetBeamX = landmarks[8].x;
+                    targetBeamY = landmarks[8].y;
+                    statusText.innerText = "☝️ 食指指向 - 粒子飞向指尖！";
+                    statusText.style.color = "#ff0";
+                } else {
+                    // 部分张开
+                    targetScale = 1.0;
+                    targetSpread = Math.max(0, spreadDist * 2 - 0.3);
+                    targetPulse = 0.0;
+                    targetExplosion = 0.0;
+                    targetBeam = 0.0;
+                    statusText.innerText = "✋ 手势控制 - 张开/握拳/指向";
+                    statusText.style.color = "#0f0";
+                }
+
+                // 掌心坐标控制旋转（禁用滑动切换图形）
+                const palm = landmarks[9];
+                targetRotY = (palm.x - 0.5) * Math.PI * 2;
+                targetRotX = (palm.y - 0.5) * Math.PI * 1.5;
+
+                // 手掌翻转检测 - 改变颜色
+                const palmNormalZ = landmarks[0].z - landmarks[9].z;
+                const hueDiff = Math.abs(palmNormalZ - prevPalmX);
+                if (hueDiff > 0.1) {
+                    targetHueShift = (targetHueShift + 0.3) % 1.0;
+                    prevPalmX = palmNormalZ;
+                }
+
+            } else {
+                // 没检测到手，恢复默认
+                targetScale = 1.0;
+                targetSpread = 0.0;
+                targetRotX = 0;
+                targetRotY = 0;
+                targetPulse = 0.0;
+                targetExplosion = 0.0;
+                targetBeam = 0.0;
+                statusText.innerText = "👀 等待手势...张开/握拳/指向";
+                statusText.style.color = "#fff";
+            }
+        });
+
+        const camera_mp = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        camera_mp.start().then(() => {
+            statusText.innerText = "👀 摄像头已就绪 - 张开/握拳/指向";
+        });
+
+        // ==========================================
+        // 主渲染循环
+        // ==========================================
+        const euler = new THREE.Euler();
+        const rotMatrix = new THREE.Matrix4();
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            // 时间更新
+            material.uniforms.time.value += 0.01;
+
+            // 形变逻辑控制 - 手动切换模式
+            if (isMorphing) {
+                morphRatio += MORPH_SPEED;
+                if (morphRatio >= 1.0) {
+                    morphRatio = 1.0;
+                    isMorphing = false;
+
+                    // 切换 Buffer 数据
+                    geometry.setAttribute('position', new THREE.BufferAttribute(shapeDatas[nextIdx], 3));
+                    currentIdx = nextIdx;
+                    nextIdx = (nextIdx + 1) % shapeDatas.length;
+                    geometry.setAttribute('nextPosition', new THREE.BufferAttribute(shapeDatas[nextIdx], 3));
+
+                    morphRatio = 0.0;
+
+                    // 更新 UI
+                    shapeText.innerText = shapeNames[currentIdx];
+                    shapeText.style.color = `hsl(${Math.random()*360}, 100%, 70%)`;
+                    updateNavDots();
+                }
+            }
+            // 自动切换已禁用：用户手动点击按钮或导航点切换
+            material.uniforms.morphRatio.value = morphRatio;
+
+            // 平滑插值手势控制参数
+            currentScale += (targetScale - currentScale) * 0.2;
+            currentSpread += (targetSpread - currentSpread) * 0.08;
+            currentRotX += (targetRotX - currentRotX) * 0.15;
+            currentRotY += (targetRotY - currentRotY) * 0.15;
+            currentPulse += (targetPulse - currentPulse) * 0.15;
+            currentExplosion += (targetExplosion - currentExplosion) * 0.1;
+            currentHueShift += (targetHueShift - currentHueShift) * 0.05;
+            currentBeam += (targetBeam - currentBeam) * 0.2;
+
+            material.uniforms.handScale.value = currentScale;
+            material.uniforms.handSpread.value = currentSpread;
+            material.uniforms.handPulse.value = currentPulse;
+            material.uniforms.handExplosion.value = currentExplosion;
+            material.uniforms.hueShift.value = currentHueShift;
+            material.uniforms.beamIntensity.value = currentBeam;
+            material.uniforms.beamX.value = targetBeamX;
+            material.uniforms.beamY.value = targetBeamY;
+
+            euler.set(currentRotX, currentRotY, 0);
+            rotMatrix.makeRotationFromEuler(euler);
+            material.uniforms.handRotation.value.copy(rotMatrix);
+
+            // 渲染
+            composer.render();
+        }
+
+        animate();
+
+        // 窗口自适应
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
